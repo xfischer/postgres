@@ -275,7 +275,26 @@ main(int argc, char *argv[])
 		values[7] = NULL;
 
 		new_pass = false;
-		pset.db = PQconnectdbParams(keywords, values, true);
+		if (pset.traceFile)
+		{
+			/*
+			 * Use the asynchronous API so that tracing can be enabled before
+			 * the first packet is sent.
+			 */
+			pset.db = PQconnectStartParams(keywords, values, true);
+			if (pset.db)
+			{
+				PQtrace(pset.db, pset.traceFile);
+				if (!wait_until_connected(pset.db))
+				{
+					pg_log_error("connection attempt timed out");
+					PQfinish(pset.db);
+					exit(EXIT_BADCONN);
+				}
+			}
+		}
+		else
+			pset.db = PQconnectdbParams(keywords, values, true);
 		pg_free(keywords);
 		pg_free(values);
 
@@ -529,6 +548,7 @@ parse_psql_options(int argc, char *argv[], struct adhoc_opts *options)
 		{"no-psqlrc", no_argument, NULL, 'X'},
 		{"help", optional_argument, NULL, 1},
 		{"csv", no_argument, NULL, 2},
+		{"pqtrace", required_argument, NULL, 3},
 		{NULL, 0, NULL, 0}
 	};
 
@@ -721,6 +741,10 @@ parse_psql_options(int argc, char *argv[], struct adhoc_opts *options)
 				break;
 			case 2:
 				pset.popt.topt.format = PRINT_CSV;
+				break;
+			case 3:
+				if (!setTraceFile(optarg))
+					exit(EXIT_FAILURE);
 				break;
 			default:
 		unknown_option:

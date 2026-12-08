@@ -137,6 +137,57 @@ pipelineReset(void)
 }
 
 /*
+ * setTraceFile
+ * -- handler for \pqtrace command
+ *
+ * Start tracing the libpq protocol exchange of the current connection (and
+ * of any connection made later) to the named file.  The name "stdout"
+ * selects standard output.  A NULL name stops tracing.
+ *
+ * On success, updates pset with the new trace stream and returns true.  On
+ * failure, returns false without changing pset state.
+ */
+bool
+setTraceFile(const char *fname)
+{
+	FILE	   *fout = NULL;
+
+	/* First make sure we can open the new trace file */
+	if (fname != NULL)
+	{
+		if (strcmp(fname, "stdout") == 0)
+			fout = stdout;
+		else
+		{
+			fout = fopen(fname, "w");
+			if (fout == NULL)
+			{
+				pg_log_error("%s: %m", fname);
+				return false;
+			}
+
+			/*
+			 * Make the trace readable while psql runs and survive a crash.
+			 * Not done for stdout, which is already in use.
+			 */
+			setvbuf(fout, NULL, PG_IOLBF, 0);
+		}
+	}
+
+	/* Stop tracing on the old stream, and close it unless it is stdout */
+	if (pset.db)
+		PQuntrace(pset.db);
+	if (pset.traceFile && pset.traceFile != stdout)
+		fclose(pset.traceFile);
+
+	pset.traceFile = fout;
+	if (pset.db && fout)
+		PQtrace(pset.db, fout);
+
+	return true;
+}
+
+/*
  * setQFout
  * -- handler for -o command line option and \o command
  *

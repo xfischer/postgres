@@ -85,6 +85,7 @@ usage(unsigned short int pager)
 	HELP0("  -L, --log-file=FILENAME  send session log to file\n");
 	HELP0("  -n, --no-readline        disable enhanced command line editing (readline)\n");
 	HELP0("  -o, --output=FILENAME    send query results to file (or |pipe)\n");
+	HELP0("      --pqtrace=FILENAME   trace client/server protocol to file (or stdout)\n");
 	HELP0("  -q, --quiet              run quietly (no messages, only query output)\n");
 	HELP0("  -s, --single-step        single-step mode (confirm each query)\n");
 	HELP0("  -S, --single-line        single-line mode (end of line terminates SQL command)\n");
@@ -206,6 +207,7 @@ slashUsage(unsigned short int pager)
 	HELP0("  \\i FILE                execute commands from file\n");
 	HELP0("  \\ir FILE               as \\i, but relative to location of current script\n");
 	HELP0("  \\o [FILE]              send all query results to file or |pipe\n");
+	HELP0("  \\pqtrace [FILE]        trace protocol to file or stdout (no FILE: stop)\n");
 	HELP0("  \\qecho [-n] [STRING]   write string to \\o output stream (-n for no newline)\n");
 	HELP0("  \\warn [-n] [STRING]    write string to standard error (-n for no newline)\n");
 	HELP0("\n");

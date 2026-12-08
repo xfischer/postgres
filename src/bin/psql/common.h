@@ -17,6 +17,8 @@
 
 extern bool openQueryOutputFile(const char *fname, FILE **fout, bool *is_pipe);
 extern bool setQFout(const char *fname);
+extern bool setTraceFile(const char *fname);
+extern bool wait_until_connected(PGconn *conn);
 
 extern char *psql_get_variable(const char *varname, PsqlScanQuoteType quote,
 							   void *passthrough);

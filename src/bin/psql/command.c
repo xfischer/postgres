@@ -126,6 +126,7 @@ static backslashResult exec_command_parse(PsqlScanState scan_state, bool active_
 static backslashResult exec_command_password(PsqlScanState scan_state, bool active_branch);
 static backslashResult exec_command_prompt(PsqlScanState scan_state, bool active_branch,
 										   const char *cmd);
+static backslashResult exec_command_pqtrace(PsqlScanState scan_state, bool active_branch);
 static backslashResult exec_command_pset(PsqlScanState scan_state, bool active_branch);
 static backslashResult exec_command_quit(PsqlScanState scan_state, bool active_branch);
 static backslashResult exec_command_reset(PsqlScanState scan_state, bool active_branch,
@@ -173,7 +174,6 @@ static void discard_query_text(PsqlScanState scan_state, ConditionalStack cstack
 static bool copy_previous_query(PQExpBuffer query_buf, PQExpBuffer previous_buf);
 static bool do_connect(enum trivalue reuse_previous_specification,
 					   char *dbname, char *user, char *host, char *port);
-static void wait_until_connected(PGconn *conn);
 static bool do_edit(const char *filename_arg, PQExpBuffer query_buf,
 					int lineno, bool discard_on_quit, bool *edited);
 static bool do_shell(const char *command);
@@ -429,6 +429,8 @@ exec_command(const char *cmd,
 		status = exec_command_password(scan_state, active_branch);
 	else if (strcmp(cmd, "prompt") == 0)
 		status = exec_command_prompt(scan_state, active_branch, cmd);
+	else if (strcmp(cmd, "pqtrace") == 0)
+		status = exec_command_pqtrace(scan_state, active_branch);
 	else if (strcmp(cmd, "pset") == 0)
 		status = exec_command_pset(scan_state, active_branch);
 	else if (strcmp(cmd, "q") == 0 || strcmp(cmd, "quit") == 0)
@@ -2692,6 +2694,34 @@ exec_command_prompt(PsqlScanState scan_state, bool active_branch,
 }
 
 /*
+ * \pqtrace -- enable or disable libpq protocol tracing
+ *
+ * With a file name argument, trace the client/server protocol exchange of
+ * the current connection (and of any later connection) to that file.  The
+ * special name "stdout" selects standard output.  With no argument, tracing
+ * is turned off.
+ */
+static backslashResult
+exec_command_pqtrace(PsqlScanState scan_state, bool active_branch)
+{
+	bool		success = true;
+
+	if (active_branch)
+	{
+		char	   *fname = psql_scan_slash_option(scan_state,
+												   OT_NORMAL, NULL, true);
+
+		expand_tilde(&fname);
+		success = setTraceFile(fname);
+		free(fname);
+	}
+	else
+		ignore_slash_options(scan_state);
+
+	return success ? PSQL_CMD_SKIP_LINE : PSQL_CMD_ERROR;
+}
+
+/*
  * \pset -- set printing parameters
  */
 static backslashResult
@@ -4235,7 +4265,19 @@ do_connect(enum trivalue reuse_previous_specification,
 		pg_free(keywords);
 		pg_free(values);
 
-		wait_until_connected(n_conn);
+		/* Enable tracing before the first packet, to cover the handshake */
+		if (n_conn && pset.traceFile)
+			PQtrace(n_conn, pset.traceFile);
+
+		if (n_conn && !wait_until_connected(n_conn))
+		{
+			/* libpq can't report this for us, since we enforced the timeout */
+			pg_log_error("connection attempt timed out");
+			PQfinish(n_conn);
+			n_conn = NULL;
+			success = false;
+			break;
+		}
 		if (PQstatus(n_conn) == CONNECTION_OK)
 			break;
 
@@ -4388,17 +4430,48 @@ do_connect(enum trivalue reuse_previous_specification,
  * Processes the connection sequence described by PQconnectStartParams(). Don't
  * worry about reporting errors in this function. Our caller will check the
  * connection's status, and report appropriately.
+ *
+ * libpq ignores connect_timeout when the asynchronous API is used, so we
+ * enforce it here.  Unlike libpq's own synchronous code, which restarts the
+ * timer for each host or address it tries, this applies the timeout to the
+ * connection attempt as a whole.
+ *
+ * Returns false if the timeout expired before the connection sequence
+ * finished.  Otherwise returns true, whether or not the connection succeeded
+ * (or the user cancelled), and the caller must check PQstatus().
  */
-static void
+bool
 wait_until_connected(PGconn *conn)
 {
 	bool		forRead = false;
+	pg_usec_time_t deadline = 0;
+	PQconninfoOption *opts = PQconninfo(conn);
+
+	if (opts)
+	{
+		for (PQconninfoOption *opt = opts; opt->keyword; opt++)
+		{
+			if (strcmp(opt->keyword, "connect_timeout") == 0 && opt->val)
+			{
+				long		secs = strtol(opt->val, NULL, 10);
+
+				/* zero or negative means wait indefinitely */
+				if (secs > 0)
+					deadline = PQgetCurrentTimeUSec() + secs * 1000000;
+				break;
+			}
+		}
+		PQconninfoFree(opts);
+	}
 
 	while (true)
 	{
 		int			rc;
 		int			sock;
 		pg_usec_time_t end_time;
+
+		if (deadline > 0 && PQgetCurrentTimeUSec() >= deadline)
+			return false;
 
 		/*
 		 * On every iteration of the connection sequence, let's check if the
@@ -4432,13 +4505,13 @@ wait_until_connected(PGconn *conn)
 		end_time = PQgetCurrentTimeUSec() + 1000000;
 		rc = PQsocketPoll(sock, forRead, !forRead, end_time);
 		if (rc == -1)
-			return;
+			return true;
 
 		switch (PQconnectPoll(conn))
 		{
 			case PGRES_POLLING_OK:
 			case PGRES_POLLING_FAILED:
-				return;
+				return true;
 			case PGRES_POLLING_READING:
 				forRead = true;
 				continue;
@@ -4449,6 +4522,8 @@ wait_until_connected(PGconn *conn)
 				pg_unreachable();
 		}
 	}
+
+	return true;
 }
 
 void

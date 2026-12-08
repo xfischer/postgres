@@ -245,6 +245,21 @@ check_completion(
 
 clear_query();
 
+# \pqtrace completes both the "stdout" keyword and file names
+check_completion(
+	"\\pqtrace std\t",
+	qr/stdout /,
+	"\\pqtrace completes the stdout keyword");
+
+clear_query();
+
+check_completion(
+	"\\pqtrace tab_comp_dir/some\t",
+	qr|tab_comp_dir/somefile |,
+	"\\pqtrace completes file names");
+
+clear_query();
+
 # note: readline might print a bell before the completion
 check_completion(
 	"\\lo_import tab_comp_dir/af\t",

@@ -5,6 +5,7 @@ use strict;
 use warnings FATAL => 'all';
 use locale;
 
+use IO::Socket::INET;
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
@@ -576,5 +577,106 @@ psql_fails_like(
 \\unrestrict `echo test`},
 	qr/wrong key/,
 	'\unrestrict does not do backquote expansion');
+
+# Test \pqtrace.
+{
+	# Backslashes in a Windows path would be taken as escapes by psql
+	my $pqdir = $tempdir;
+	$pqdir =~ s{\\}{/}g;
+
+	my $tracefile = "$pqdir/pqtrace.out";
+
+	my ($ret, $stdout, $stderr) = $node->psql(
+		'postgres',
+		qq{\\pqtrace $tracefile
+SELECT 1 AS traced;
+\\pqtrace
+SELECT 2 AS untraced;});
+	is($ret, 0, '\pqtrace: exit code 0');
+	is($stderr, '', '\pqtrace: no stderr');
+
+	my $trace = slurp_file($tracefile);
+	like($trace, qr/\tQuery\t.*SELECT 1 AS traced/,
+		'\pqtrace: query traced to file');
+	unlike($trace, qr/SELECT 2 AS untraced/,
+		'\pqtrace without argument stops tracing');
+
+	# Tracing must survive a reconnect.
+	($ret, $stdout, $stderr) = $node->psql(
+		'postgres',
+		qq{\\pqtrace $tracefile
+\\connect postgres
+SELECT 3 AS reconnected;
+\\pqtrace});
+	is($ret, 0, '\pqtrace with \connect: exit code 0');
+	like(slurp_file($tracefile), qr/SELECT 3 AS reconnected/,
+		'\pqtrace: tracing continues after \connect');
+
+	# Special name "stdout"
+	($ret, $stdout, $stderr) =
+	  $node->psql('postgres', qq{\\pqtrace stdout\nSELECT 4;});
+	like($stdout, qr/\tQuery\t.*SELECT 4/, '\pqtrace stdout');
+
+	# The --pqtrace switch also traces the connection handshake, which the
+	# meta-command cannot, and keeps tracing across \connect
+	my $switchfile = "$pqdir/pqtrace_switch.out";
+	($ret, $stdout, $stderr) = $node->psql(
+		'postgres',
+		"SELECT 5 AS switched;\n\\connect postgres\nSELECT 6 AS switched2;",
+		extra_params => [ '--pqtrace', $switchfile ]);
+	is($ret, 0, '--pqtrace: exit code 0');
+	my $switchtrace = slurp_file($switchfile);
+	like($switchtrace, qr/\tStartupMessage\t/,
+		'--pqtrace: startup message of initial connection traced');
+	like($switchtrace, qr/\tQuery\t.*SELECT 5 AS switched/,
+		'--pqtrace: query traced');
+	like($switchtrace, qr/SELECT 6 AS switched2/,
+		'--pqtrace: tracing continues after \connect');
+	is(scalar(() = $switchtrace =~ /\tStartupMessage\t/g),
+		2, '--pqtrace: startup message of \connect traced too');
+
+	# connect_timeout must still be honored when connecting asynchronously.
+	# A listening socket that never accepts or answers makes the connection
+	# attempt hang until the timeout expires.
+	{
+		my $port = PostgreSQL::Test::Cluster::get_free_port();
+		my $listener = IO::Socket::INET->new(
+			LocalAddr => '127.0.0.1',
+			LocalPort => $port,
+			Proto => 'tcp',
+			Listen => 1,
+			ReuseAddr => 1) or die "could not create listener: $!";
+		my $start = time();
+		command_fails_like(
+			[
+				'psql', '--pqtrace', "$pqdir/timeout.out",
+				"host=127.0.0.1 port=$port connect_timeout=1 sslmode=disable",
+				'-c', 'SELECT 1'
+			],
+			qr/connection attempt timed out/,
+			'--pqtrace honors connect_timeout');
+		cmp_ok(time() - $start, '<', 30, '--pqtrace: connect_timeout expired');
+
+		($ret, $stdout, $stderr) = $node->psql(
+			'postgres',
+			"\\connect \"host=127.0.0.1 port=$port connect_timeout=1 sslmode=disable\"",
+			on_error_stop => 0);
+		like($stderr, qr/connection attempt timed out/,
+			'\connect honors connect_timeout');
+		close($listener);
+	}
+
+	command_fails_like(
+		[ 'psql', '--pqtrace', "$pqdir/no/such/dir/trace.out", '-c', 'SELECT 1' ],
+		qr/no\/such\/dir\/trace\.out: No such file or directory/,
+		'--pqtrace with unwritable file fails');
+
+	# A file that cannot be created is an error
+	psql_fails_like(
+		$node,
+		qq{\\pqtrace $pqdir/no/such/dir/trace.out},
+		qr/no\/such\/dir\/trace\.out: No such file or directory/,
+		'\pqtrace with unwritable file fails');
+}
 
 done_testing();

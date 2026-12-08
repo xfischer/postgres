@@ -358,6 +358,23 @@ EOF
       </listitem>
     </varlistentry>
 
+    <varlistentry id="app-psql-option-pqtrace">
+      <term><option>--pqtrace=<replaceable class="parameter">filename</replaceable></option></term>
+      <listitem>
+      <para>
+       Trace the client/server protocol exchange of every connection, using
+       <xref linkend="libpq-PQtrace"/>, and write the trace to
+       <replaceable class="parameter">filename</replaceable>, which is
+       created if it does not exist and truncated if it does.  The special
+       name <literal>stdout</literal> sends the trace to standard output.
+       Unlike the <command>\pqtrace</command> meta-command, this option
+       also traces the initial connection handshake, because tracing is
+       enabled before the first packet is sent.  The trace can be turned off
+       later with <command>\pqtrace</command>.
+      </para>
+      </listitem>
+    </varlistentry>
+
     <varlistentry id="app-psql-option-quiet">
       <term><option>-q</option></term>
       <term><option>--quiet</option></term>
@@ -3006,6 +3023,29 @@ SELECT $1 \parse stmt1
         sends it to the server as an <command>ALTER ROLE</command> command.  This
         makes sure that the new password does not appear in cleartext in the
         command history, the server log, or elsewhere.
+        </para>
+        </listitem>
+      </varlistentry>
+
+      <varlistentry id="app-psql-meta-command-pqtrace">
+        <term><literal>\pqtrace [ <replaceable class="parameter">filename</replaceable> ]</literal></term>
+        <listitem>
+        <para>
+         Enables tracing of the client/server protocol exchange for the
+         current database connection, using
+         <xref linkend="libpq-PQtrace"/>.  The trace is written to
+         <replaceable class="parameter">filename</replaceable>, which is
+         created if it does not exist and truncated if it does.  The special
+         name <literal>stdout</literal> sends the trace to standard output
+         instead; to trace to a file with that name, write it as
+         <literal>./stdout</literal>.  The trace is mixed with query output
+         if it is sent to standard output.
+        </para>
+
+        <para>
+         If <replaceable class="parameter">filename</replaceable> is omitted,
+         tracing is turned off.  Tracing stays in effect when a new connection
+         is established with <command>\connect</command>.
         </para>
         </listitem>
       </varlistentry>
